@@ -1,0 +1,183 @@
+#include <WiFi.h>
+#include <WebServer.h>
+#include "BluetoothSerial.h"
+
+// CONFIGURACION WIFI
+const char* ssid = "NOMBRE_WIFI";
+const char* password = "CONTRASENA_WIFI";
+
+// PIN DEL RELE
+#define RELE 18
+
+// SERVICIOS
+WebServer server(80);
+BluetoothSerial SerialBT;
+
+// ESTADO DEL RELE
+bool estadoRele = false;
+
+// ACTUALIZAR RELE
+void actualizarRele() {
+  digitalWrite(RELE, estadoRele ? HIGH : LOW);
+}
+
+// CAMBIAR ESTADO
+void cambiarEstado() {
+  estadoRele = !estadoRele;
+  actualizarRele();
+
+  server.send(200, "text/plain",
+              estadoRele ? "1" : "0");
+
+  SerialBT.println(estadoRele ? "ENCENDIDO" : "APAGADO");
+}
+
+// PAGINA WEB
+void paginaPrincipal() {
+  String html = R"rawliteral(
+  <!DOCTYPE html>
+  <html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Control inteligente</title>
+    <style>
+      body {
+        background: #151923;
+        color: white;
+        font-family: Arial;
+        text-align: center;
+        padding-top: 50px;
+      }
+      .card {
+        background: #242b3a;
+        padding: 30px;
+        margin: auto;
+        width: 75%;
+        max-width: 350px;
+        border-radius: 20px;
+      }
+      button {
+        padding: 18px 45px;
+        border: none;
+        border-radius: 12px;
+        font-size: 20px;
+        color: white;
+        background: #168c55;
+        margin-top: 20px;
+      }
+      .off { background: #bd3545; }
+    </style>
+  </head>
+  <body>
+    <h2>ESP32 - Rele inteligente</h2>
+    <div class="card">
+      <h3>Estado del rele</h3>
+      <h1 id="estado">ESTADO</h1>
+      <button id="boton" onclick="cambiar()">BOTON</button>
+    </div>
+
+    <script>
+      let encendido = ESTADO;
+
+      function actualizar() {
+        document.getElementById("estado").innerText =
+          encendido ? "ENCENDIDO" : "APAGADO";
+
+        let b = document.getElementById("boton");
+        b.innerText = encendido ? "APAGAR" : "ENCENDER";
+        b.className = encendido ? "off" : "";
+      }
+
+      async function cambiar() {
+        let r = await fetch("/toggle");
+        encendido = await r.text() === "1";
+        actualizar();
+      }
+
+      actualizar();
+    </script>
+  </body>
+  </html>
+  )rawliteral";
+
+  html.replace("ESTADO", estadoRele ? "true" : "false");
+  html.replace("BOTON", estadoRele ? "APAGAR" : "ENCENDER");
+
+  server.send(200, "text/html", html);
+}
+
+// CONTROL POR BLUETOOTH
+void controlarBluetooth() {
+  if (SerialBT.available()) {
+    String comando = SerialBT.readStringUntil('\n');
+    comando.trim();
+    comando.toUpperCase();
+
+    if (comando == "ON" || comando == "ENCENDER") {
+      estadoRele = true;
+      actualizarRele();
+      SerialBT.println("ENCENDIDO");
+    }
+
+    else if (comando == "OFF" || comando == "APAGAR") {
+      estadoRele = false;
+      actualizarRele();
+      SerialBT.println("APAGADO");
+    }
+
+    else if (comando == "TOGGLE" || comando == "CAMBIAR") {
+      estadoRele = !estadoRele;
+      actualizarRele();
+      SerialBT.println(estadoRele ? "ENCENDIDO" : "APAGADO");
+    }
+
+    else if (comando == "ESTADO") {
+      SerialBT.println(estadoRele ? "ENCENDIDO" : "APAGADO");
+    }
+
+    else {
+      SerialBT.println("Comando no reconocido");
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  // RELE
+  pinMode(RELE, OUTPUT);
+  digitalWrite(RELE, LOW);
+
+  // BLUETOOTH
+  SerialBT.begin("RELE_WIFI");
+  SerialBT.setTimeout(100);
+
+  Serial.println("Bluetooth iniciado: RELE_WIFI");
+
+  // WIFI
+  WiFi.begin(ssid, password);
+
+  Serial.print("Conectando");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nWiFi conectado");
+  Serial.print("Direccion IP: ");
+  Serial.println(WiFi.localIP());
+
+  // SERVIDOR WEB
+  server.on("/", paginaPrincipal);
+  server.on("/toggle", cambiarEstado);
+
+  server.begin();
+
+  Serial.println("Servidor web iniciado");
+}
+
+void loop() {
+  server.handleClient();
+  controlarBluetooth();
+}
